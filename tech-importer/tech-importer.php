@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Page Pilot
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.1.1
+ * Version: 1.1.2
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.1.1';
+	const VERSION    = '1.1.2';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
@@ -613,7 +613,7 @@ class Tech_Importer {
 		$this->update_box();
 		echo '<p>Upload the zip from Claude. Everything comes in as a <strong>draft</strong>. Nothing is published.</p>';
 
-		if ( isset( $_POST['tech_remove'] ) || isset( $_POST['tech_publish'] ) || isset( $_POST['tech_publish_bulk'] ) ) {
+		if ( isset( $_POST['tech_remove'] ) || isset( $_POST['tech_publish'] ) || isset( $_POST['tech_publish_bulk'] ) || isset( $_POST['tech_remove_bulk'] ) ) {
 			check_admin_referer( 'tech_remove_item' );
 			if ( isset( $_POST['tech_publish_bulk'] ) ) {
 				/* 1.0.16: publish several drafts at once, caches cleared once at the end */
@@ -627,6 +627,15 @@ class Tech_Importer {
 				if ( $pick ) {
 					$this->clear_caches();
 					$this->note( 'ok', 'Caches cleared once for all ' . count( $pick ) . ' items. Next: request indexing in Search Console for each new URL.' );
+				}
+			} elseif ( isset( $_POST['tech_remove_bulk'] ) ) {
+				/* 1.1.2: remove several drafts (and their images) at once */
+				$pick = isset( $_POST['tech_pick'] ) ? array_map( 'intval', (array) wp_unslash( $_POST['tech_pick'] ) ) : array();
+				if ( ! $pick ) {
+					$this->note( 'err', 'Tick at least one draft to remove.' );
+				}
+				foreach ( $pick as $pid ) {
+					$this->remove_item( $pid );
 				}
 			} elseif ( isset( $_POST['tech_publish'] ) ) {
 				$this->publish_item( (int) $_POST['tech_publish'] );
@@ -743,12 +752,12 @@ class Tech_Importer {
 			echo '<p>Nothing imported yet.</p>';
 			return;
 		}
-		echo '<p>Publish puts the draft live and clears the WP Rocket cache. Publish selected does the same for every ticked draft in one go. Remove deletes the draft and the images that came in with it. Published items can\'t be removed here.</p>';
+		echo '<p>Publish puts the draft live and clears the WP Rocket cache. Publish selected does the same for every ticked draft in one go. Remove deletes the draft and the images that came in with it, and Remove selected does that for every ticked draft. Published items can\'t be removed here.</p>';
 		$st = $this->pager( 'imports', count( $ids ) );
 		$this->pager_nav( $st );
 		echo '<form method="post" id="tech-bulk" style="margin:8px 0">';
 		wp_nonce_field( 'tech_remove_item' );
-		echo '<button class="button button-primary" name="tech_publish_bulk" value="1" onclick="var n=document.querySelectorAll(\'.tech-pick:checked\').length;if(!n){alert(\'Tick the drafts you want to publish first.\');return false;}return confirm(\'Publish \'+n+\' item(s) now? They go live on your site.\');">Publish selected</button> <span class="description">Tick drafts in the first column, or the top box to tick every draft on this page.</span></form>';
+		echo '<button class="button button-primary" name="tech_publish_bulk" value="1" onclick="var n=document.querySelectorAll(\'.tech-pick:checked\').length;if(!n){alert(\'Tick the drafts you want to publish first.\');return false;}return confirm(\'Publish \'+n+\' item(s) now? They go live on your site.\');">Publish selected</button> <button class="button button-link-delete" name="tech_remove_bulk" value="1" style="margin-left:6px" onclick="var n=document.querySelectorAll(\'.tech-pick:checked\').length;if(!n){alert(\'Tick the drafts you want to remove first.\');return false;}return confirm(\'Remove \'+n+\' draft(s) and their images for good? This cannot be undone.\');">Remove selected</button> <span class="description">Tick drafts in the first column, or the top box to tick every draft on this page.</span></form>';
 		echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th style="width:28px"><input type="checkbox" title="Tick all drafts on this page" onclick="document.querySelectorAll(\'.tech-pick\').forEach(function(c){c.checked=this.checked}.bind(this))"></th><th>Title</th><th>Type</th><th>Status</th><th>Published date</th><th>Published time</th><th>Images</th><th></th></tr></thead><tbody>';
 		foreach ( array_slice( $ids, $st['offset'], $st['per'] ) as $id ) {
 			$p = get_post( $id );
