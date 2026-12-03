@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Page Pilot
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.1.3
+ * Version: 1.1.4
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.1.3';
+	const VERSION    = '1.1.4';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
@@ -1315,6 +1315,11 @@ class Tech_Importer {
 	 * anchor words, then the next closing tag, and add the new HTML right after it.
 	 */
 	private function replace_text( $val, $c, &$cnt ) {
+		/* 1.1.4: a replace whose new text keeps the old text would add it again on a second run. The marker says it is already there. */
+		if ( ! empty( $c['marker'] ) && false !== strpos( $val, $c['marker'] ) ) {
+			$cnt = 0;
+			return $val;
+		}
 		$cnt = substr_count( $val, $c['find'] );
 		if ( $cnt ) {
 			return str_replace( $c['find'], $c['replace'], $val );
@@ -1604,6 +1609,12 @@ class Tech_Importer {
 			$n = $this->apply_to_elements( $layout, $c, $where, $found );
 		} else {
 			$html = $post->post_content;
+			if ( ! empty( $c['marker'] ) && false !== strpos( $html, $c['marker'] ) ) {
+				return array( 'status' => 'skip', 'post' => $post, 'msg' => 'This update is already on the page.' );
+			}
+			if ( ! empty( $c['gone'] ) && false === strpos( $html, $c['gone'] ) ) {
+				return array( 'status' => 'skip', 'post' => $post, 'msg' => 'Already removed from this page.' );
+			}
 			if ( 'link' === $c['type'] ) {
 				$new = $this->link_html( $html, $c['find'], $c['url'], $found );
 			} else {
@@ -1871,6 +1882,13 @@ class Tech_Importer {
 					unset( $pending[ $c['id'] ] );
 					continue;
 				}
+				/* 1.1.4: skip an update that is already on the page (same zip applied twice, or queued twice). */
+				$now = $layout ? wp_json_encode( $layout, JSON_UNESCAPED_SLASHES ) : $content;
+				if ( ! empty( $c['marker'] ) && false !== strpos( $now, $c['marker'] ) ) {
+					$this->note( 'warn', esc_html( $post->post_title ) . ': "' . esc_html( wp_strip_all_tags( $c['find'] ) ) . '" is already on the page, skipped (nothing added twice).' );
+					unset( $pending[ $c['id'] ] );
+					continue;
+				}
 				if ( $layout ) {
 					$n = $this->apply_to_elements( $layout, $c, $where, $found );
 				} else {
@@ -1884,7 +1902,8 @@ class Tech_Importer {
 					$content = $this->replace_text( $content, $c, $f );
 				}
 				if ( ! $layout ) {
-					$n = 1;
+					$n     = $f ? 1 : 0;
+					$found = $f;
 				}
 				if ( ! $n || ( 'replace' === $c['type'] && $found > 1 ) ) {
 					$problems[] = 'Could not apply "' . esc_html( wp_strip_all_tags( $c['find'] ) ) . '"';
@@ -1910,6 +1929,9 @@ class Tech_Importer {
 				foreach ( $changes as $c ) {
 					$pending[ $c['id'] ] = $c;
 				}
+				continue;
+			}
+			if ( ! $what ) {
 				continue;
 			}
 			if ( $layout ) {
