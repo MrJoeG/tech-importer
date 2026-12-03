@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Page Pilot
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.1.2
+ * Version: 1.1.3
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.1.2';
+	const VERSION    = '1.1.3';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
@@ -1692,10 +1692,11 @@ class Tech_Importer {
 			$this->pager_nav( $st );
 			echo '<form method="post">';
 			wp_nonce_field( 'tech_changes' );
-			echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>When</th><th>Page</th><th>What changed</th><th>Check</th><th></th></tr></thead><tbody>';
+			echo '<style>.tech-diff summary{cursor:pointer;color:#2271b1;margin-top:4px}.tech-diff table{width:100%;border-collapse:collapse;margin:6px 0}.tech-diff td{vertical-align:top;padding:6px 8px;width:50%;font-size:12px;line-height:1.5;word-break:break-word}.tech-diff .b{background:#fff1f0}.tech-diff .a{background:#effaf1}.tech-diff .b mark{background:#ffc9c4}.tech-diff .a mark{background:#b6ecc2}.tech-diff th{font-size:11px;text-align:left;padding:2px 8px;color:#50575e}</style>';
+			echo '<table class="widefat striped" style="max-width:1300px"><thead><tr><th>When</th><th>Page</th><th>What changed</th><th>Check</th><th></th></tr></thead><tbody>';
 			foreach ( array_slice( $rows, $st['offset'], $st['per'], true ) as $key => $row ) {
 				echo '<tr><td>' . esc_html( $row['time'] ) . '</td><td><a href="' . esc_url( get_permalink( $row['post'] ) ) . '" target="_blank">' . esc_html( get_the_title( $row['post'] ) ) . '</a></td>';
-				echo '<td>' . wp_kses_post( implode( '<br>', $row['what'] ) ) . '</td><td>' . wp_kses_post( $row['check'] ) . '</td><td>';
+				echo '<td>' . wp_kses_post( implode( '<br>', $row['what'] ) ) . $this->diff_box( $key, $row, $log ) . '</td><td>' . wp_kses_post( $row['check'] ) . '</td><td>';
 				echo ! empty( $row['undone'] ) ? '<em>Undone</em>' : '<button class="button" name="tech_undo" value="' . esc_attr( $key ) . '" onclick="return confirm(\'Put this page back the way it was before this update?\');">Undo</button>';
 				echo '</td></tr>';
 			}
@@ -1944,6 +1945,7 @@ class Tech_Importer {
 				'time'  => current_time( 'mysql' ),
 				'post'  => $post_id,
 				'what'  => $what,
+				'diff'  => $this->text_diff( $old_raw, $old_content, $layout ? $json : $old_raw, $content ),
 				'check' => 'pass' === $check[0] ? '<span style="color:#1a7f37">Passed</span>' : '<span style="color:#9a6700">' . esc_html( $check[1] ) . '</span>',
 			);
 			$this->note( 'pass' === $check[0] ? 'ok' : 'warn', esc_html( $post->post_title ) . ': ' . count( $what ) . ' update(s) applied. Check: ' . esc_html( $check[1] ) . ' <a href="' . esc_url( get_permalink( $post_id ) ) . '" target="_blank">View page</a>' );
@@ -1976,6 +1978,163 @@ class Tech_Importer {
 			}
 		}
 		return array( 'pass', 'page loads, headings, images and forms all still there, new content showing' );
+	}
+
+	/**
+	 * 1.1.3: before vs after text for one applied update.
+	 * New updates store it when applied. For older ones it is worked out from the backup:
+	 * "before" is this update's backup, "after" is the next update's backup on the same page, or the page as it is now.
+	 */
+	private function diff_box( $key, $row, $log ) {
+		if ( isset( $row['diff'] ) ) {
+			$diff = $row['diff'];
+			$note = '';
+		} else {
+			$post_id = (int) $row['post'];
+			$b       = json_decode( (string) get_post_meta( $post_id, '_tech_backup_' . $key, true ), true );
+			if ( ! is_array( $b ) ) {
+				return ! empty( $row['undone'] ) ? '' : '<div class="tech-diff"><small>No before copy saved for this update.</small></div>';
+			}
+			$after = null;
+			$keys  = array_keys( $log );
+			$pos   = array_search( $key, $keys, true );
+			foreach ( array_slice( $keys, $pos + 1 ) as $k2 ) {
+				if ( (int) $log[ $k2 ]['post'] === $post_id && empty( $log[ $k2 ]['undone'] ) ) {
+					$n = json_decode( (string) get_post_meta( $post_id, '_tech_backup_' . $k2, true ), true );
+					if ( is_array( $n ) ) {
+						$after = $n;
+						break;
+					}
+				}
+			}
+			$note = '';
+			if ( ! $after ) {
+				$p     = get_post( $post_id );
+				$after = array( 'data' => get_post_meta( $post_id, '_elementor_data', true ), 'content' => $p ? $p->post_content : '' );
+				$note  = '<small>After = the page as it is now, so later hand edits show here too.</small>';
+			}
+			$diff = $this->text_diff( isset( $b['data'] ) ? $b['data'] : '', isset( $b['content'] ) ? $b['content'] : '', isset( $after['data'] ) ? $after['data'] : '', isset( $after['content'] ) ? $after['content'] : '' );
+		}
+		if ( ! $diff ) {
+			return '<div class="tech-diff"><small>No text difference found (the change may be in a link or layout setting only).</small></div>';
+		}
+		$h = '<details class="tech-diff"><summary>Show before and after (' . count( $diff ) . ')</summary>' . $note . '<table><tr><th>Before</th><th>After</th></tr>';
+		foreach ( $diff as $d ) {
+			$h .= '<tr><td class="b">' . $d[0] . '</td><td class="a">' . $d[1] . '</td></tr>';
+		}
+		return $h . '</table></details>';
+	}
+
+	/** Readable text of an HTML value; links keep their address so link changes show. */
+	private function plain( $html ) {
+		$html = preg_replace( '/<a\s[^>]*href=["\']([^"\']*)["\'][^>]*>(.*?)<\/a>/is', '$2 [link: $1]', (string) $html );
+		$html = preg_replace( '/<\/(p|h[1-6]|li|div)>|<br\s*\/?>/i', ' ', $html );
+		return trim( preg_replace( '/\s+/u', ' ', html_entity_decode( wp_strip_all_tags( $html ), ENT_QUOTES, 'UTF-8' ) ) );
+	}
+
+	/** Text leaves of an Elementor layout, keyed by widget id + setting path. */
+	private function text_leaves( $elements, &$out, $prefix = '' ) {
+		foreach ( (array) $elements as $el ) {
+			if ( ! is_array( $el ) ) {
+				continue;
+			}
+			$id = isset( $el['id'] ) ? $el['id'] : md5( wp_json_encode( $el ) );
+			if ( ! empty( $el['settings'] ) && is_array( $el['settings'] ) ) {
+				$this->setting_leaves( $el['settings'], $id, $out );
+			}
+			if ( ! empty( $el['elements'] ) ) {
+				$this->text_leaves( $el['elements'], $out );
+			}
+		}
+	}
+
+	private function setting_leaves( $arr, $path, &$out ) {
+		foreach ( $arr as $k => $v ) {
+			if ( is_string( $k ) && ( '_' === $k[0] || preg_match( '/color|typography|size|align|css|_id$|^id$|animation|position|width|height|margin|padding|border|shadow|icon|image|background|gap|ratio|opacity|z_index/i', $k ) ) ) {
+				continue;
+			}
+			if ( is_array( $v ) ) {
+				$this->setting_leaves( $v, $path . '/' . $k, $out );
+			} elseif ( is_string( $v ) && preg_match( '/[a-z]{2}/i', $v ) ) {
+				$out[ $path . '/' . $k ] = $this->plain( $v );
+			}
+		}
+	}
+
+	private function text_diff( $old_raw, $old_content, $new_raw, $new_content ) {
+		$old_l = is_string( $old_raw ) ? json_decode( $old_raw, true ) : $old_raw;
+		$new_l = is_string( $new_raw ) ? json_decode( $new_raw, true ) : $new_raw;
+		$a     = array();
+		$b     = array();
+		if ( is_array( $old_l ) && is_array( $new_l ) && $old_l ) {
+			$this->text_leaves( $old_l, $a );
+			$this->text_leaves( $new_l, $b );
+		} else {
+			foreach ( preg_split( '/<\/(?:p|h[1-6]|li|div)>|\n\s*\n/i', (string) $old_content ) as $i => $part ) {
+				$t = $this->plain( $part );
+				if ( '' !== $t ) {
+					$a[ 'c' . md5( $t ) ] = $t;
+				}
+			}
+			foreach ( preg_split( '/<\/(?:p|h[1-6]|li|div)>|\n\s*\n/i', (string) $new_content ) as $part ) {
+				$t = $this->plain( $part );
+				if ( '' !== $t ) {
+					$b[ 'c' . md5( $t ) ] = $t;
+				}
+			}
+			$gone  = array_values( array_diff_key( $a, $b ) );
+			$added = array_values( array_diff_key( $b, $a ) );
+			$out   = array();
+			for ( $i = 0, $n = max( count( $gone ), count( $added ) ); $i < $n && $i < 20; $i++ ) {
+				$out[] = $this->diff_pair( isset( $gone[ $i ] ) ? $gone[ $i ] : '', isset( $added[ $i ] ) ? $added[ $i ] : '' );
+			}
+			return $out;
+		}
+		$out = array();
+		foreach ( $a as $k => $v ) {
+			$nv = isset( $b[ $k ] ) ? $b[ $k ] : '';
+			if ( $nv !== $v ) {
+				$out[] = $this->diff_pair( $v, $nv );
+			}
+		}
+		$new = array();
+		foreach ( $b as $k => $v ) {
+			if ( ! isset( $a[ $k ] ) && '' !== $v ) {
+				$new[] = $v;
+			}
+		}
+		if ( $new ) {
+			$out[] = $this->diff_pair( '', implode( ' / ', $new ) );
+		}
+		return array_slice( $out, 0, 20 );
+	}
+
+	/** Escaped before/after snippets, trimmed around the part that changed, with that part marked. */
+	private function diff_pair( $old, $new ) {
+		if ( '' === $old || '' === $new ) {
+			$cut = function ( $t ) {
+				return '' === $t ? '<em>(nothing)</em>' : '<mark>' . esc_html( mb_strlen( $t ) > 600 ? mb_substr( $t, 0, 600 ) . '...' : $t ) . '</mark>';
+			};
+			return array( $cut( $old ), $cut( $new ) );
+		}
+		$lo = mb_strlen( $old );
+		$ln = mb_strlen( $new );
+		$p  = 0;
+		while ( $p < $lo && $p < $ln && mb_substr( $old, $p, 1 ) === mb_substr( $new, $p, 1 ) ) {
+			$p++;
+		}
+		$q = 0;
+		while ( $q < $lo - $p && $q < $ln - $p && mb_substr( $old, $lo - 1 - $q, 1 ) === mb_substr( $new, $ln - 1 - $q, 1 ) ) {
+			$q++;
+		}
+		$ctx  = 80;
+		$fmt  = function ( $t, $len ) use ( $p, $q, $ctx ) {
+			$start = max( 0, $p - $ctx );
+			$mid   = mb_substr( $t, $p, $len - $p - $q );
+			$tail  = mb_substr( $t, $len - $q, $ctx );
+			return ( $start > 0 ? '...' : '' ) . esc_html( mb_substr( $t, $start, $p - $start ) ) . ( '' === $mid ? '' : '<mark>' . esc_html( mb_strlen( $mid ) > 900 ? mb_substr( $mid, 0, 900 ) . '...' : $mid ) . '</mark>' ) . esc_html( $tail ) . ( $q > $ctx ? '...' : '' );
+		};
+		return array( $fmt( $old, $lo ), $fmt( $new, $ln ) );
 	}
 
 	private function undo_change( $key ) {
