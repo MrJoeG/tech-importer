@@ -1,8 +1,8 @@
 <?php
 /**
- * Plugin Name: Tech Importer
+ * Plugin Name: Page Pilot
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.0.18
+ * Version: 1.0.19
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,12 +14,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.0.18';
+	const VERSION    = '1.0.19';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
 	public function __construct() {
 		add_action( 'admin_menu', array( $this, 'menu' ) );
+		add_action( 'admin_init', array( $this, 'old_screen_redirect' ) );
 		add_filter( 'update_plugins_github.com', array( $this, 'check_update' ), 10, 3 );
 		add_filter( 'plugins_api', array( $this, 'plugin_info' ), 20, 3 );
 		add_action( 'upgrader_process_complete', array( $this, 'clear_update_cache' ) );
@@ -36,7 +37,7 @@ class Tech_Importer {
 	private function comments_box() {
 		global $wpdb;
 		$open = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type IN ('post','page') AND post_status <> 'auto-draft' AND ( comment_status <> 'closed' OR ping_status <> 'closed' )" );
-		echo '<h2 style="margin-top:30px">Comments</h2><p>Everything Tech Importer creates comes in with comments and pingbacks turned off.';
+		echo '<h2 style="margin-top:30px">Comments</h2><p>Everything Page Pilot creates comes in with comments and pingbacks turned off.';
 		if ( ! $open ) {
 			echo ' Every page and post on the site already has them off.</p>';
 			return;
@@ -494,7 +495,7 @@ class Tech_Importer {
 				$res = $up->install( $info['package'], array( 'overwrite_package' => true, 'clear_update_cache' => true ) );
 				if ( true === $res ) {
 					delete_site_transient( 'update_plugins' );
-					echo '<div class="notice notice-success"><p><strong>Tech Importer updated to ' . esc_html( $info['version'] ) . '.</strong> <a href="' . esc_url( admin_url( 'tools.php?page=' . self::SLUG ) ) . '">Reload this page</a> to use it.</p></div>';
+					echo '<div class="notice notice-success"><p><strong>Page Pilot updated to ' . esc_html( $info['version'] ) . '.</strong> <a href="' . esc_url( admin_url( 'admin.php?page=' . self::SLUG ) ) . '">Reload this page</a> to use it.</p></div>';
 					return;
 				}
 				$msg = is_wp_error( $res ) ? $res->get_error_message() : 'the update could not be installed';
@@ -515,7 +516,7 @@ class Tech_Importer {
 		echo '<div style="background:#fff;border:1px solid #c3c4c7;border-left:4px solid #FF7033;padding:10px 14px;max-width:1100px;margin:14px 0;display:flex;gap:14px;align-items:center">';
 		echo '<div>';
 		if ( $newer ) {
-			echo '<strong>Tech Importer ' . esc_html( $latest ) . ' is available.</strong> You have ' . esc_html( self::VERSION ) . '.';
+			echo '<strong>Page Pilot ' . esc_html( $latest ) . ' is available.</strong> You have ' . esc_html( self::VERSION ) . '.';
 		} else {
 			echo '<span style="color:#cf222e">Could not check GitHub for updates: ' . esc_html( $st['error'] ) . '</span>';
 		}
@@ -548,7 +549,7 @@ class Tech_Importer {
 		}
 		$info = $this->remote_info();
 		return (object) array(
-			'name'          => 'Tech Importer',
+			'name'          => 'Page Pilot',
 			'slug'          => self::SLUG,
 			'version'       => isset( $info['version'] ) ? $info['version'] : self::VERSION,
 			'author'        => 'Capital of Techs',
@@ -562,8 +563,20 @@ class Tech_Importer {
 		delete_transient( 'tech_importer_update' );
 	}
 
+	/**
+	 * The screen moved from Tools to its own sidebar item in 1.0.19. Send old bookmarks there.
+	 */
+	public function old_screen_redirect() {
+		global $pagenow;
+		if ( 'tools.php' === $pagenow && isset( $_GET['page'] ) && self::SLUG === $_GET['page'] ) {
+			$args = $_GET;
+			wp_safe_redirect( add_query_arg( array_map( 'rawurlencode', wp_unslash( $args ) ), admin_url( 'admin.php' ) ) );
+			exit;
+		}
+	}
+
 	public function menu() {
-		add_management_page( 'Tech Importer', 'Tech Importer', 'manage_options', self::SLUG, array( $this, 'screen' ) );
+		add_menu_page( 'Page Pilot', 'Page Pilot', 'manage_options', self::SLUG, array( $this, 'screen' ), 'dashicons-upload', 3 );
 	}
 
 	private function note( $type, $msg ) {
@@ -574,7 +587,7 @@ class Tech_Importer {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( 'Not allowed.' );
 		}
-		echo '<div class="wrap"><h1>Tech Importer</h1>';
+		echo '<div class="wrap"><h1>Page Pilot</h1>';
 		$this->update_box();
 		echo '<p>Upload the zip from Claude. Everything comes in as a <strong>draft</strong>. Nothing is published.</p>';
 
@@ -759,7 +772,7 @@ class Tech_Importer {
 	private function remove_item( $id ) {
 		$p = get_post( $id );
 		if ( ! $p || ! in_array( $id, $this->imported_ids(), true ) ) {
-			$this->note( 'err', 'That item was not found or was not imported by Tech Importer.' );
+			$this->note( 'err', 'That item was not found or was not imported by Page Pilot.' );
 			return;
 		}
 		if ( 'publish' === $p->post_status || ! current_user_can( 'delete_post', $id ) ) {
