@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Page Pilot
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.0.19
+ * Version: 1.0.20
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.0.19';
+	const VERSION    = '1.0.20';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
@@ -540,6 +540,7 @@ class Tech_Importer {
 			'package'      => $info['package'],
 			'tested'       => isset( $info['tested'] ) ? $info['tested'] : '',
 			'requires_php' => isset( $info['requires_php'] ) ? $info['requires_php'] : '7.4',
+			'icons'        => $this->icons(),
 		);
 	}
 
@@ -556,6 +557,7 @@ class Tech_Importer {
 			'homepage'      => 'https://github.com/MrJoeG/tech-importer',
 			'download_link' => isset( $info['package'] ) ? $info['package'] : '',
 			'sections'      => array( 'changelog' => isset( $info['changelog'] ) ? wp_kses_post( $info['changelog'] ) : '' ),
+			'icons'         => $this->icons(),
 		);
 	}
 
@@ -575,8 +577,28 @@ class Tech_Importer {
 		}
 	}
 
+	/**
+	 * One-color rocket for the sidebar. WordPress recolors it to match the menu (gray, hover, open).
+	 */
+	private function menu_icon() {
+		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path transform="rotate(40 10 10) translate(10 10) scale(.92) translate(-10 -10)" fill="black" fill-rule="evenodd" d="M10 .8C7.9 2.1 6.8 4.2 6.8 6.9V12.3L4.3 14.7V17.2L6.8 15.5H13.2L15.7 17.2V14.7L13.2 12.3V6.9C13.2 4.2 12.1 2.1 10 .8ZM10 4.9A1.5 1.5 0 1 0 10 7.9 1.5 1.5 0 1 0 10 4.9ZM8.3 9.4H11.7V10.6H8.3ZM8.3 11.6H11V12.8H8.3ZM8.4 16.3H11.6L10 19.4Z"/></svg>';
+		return 'data:image/svg+xml;base64,' . base64_encode( $svg );
+	}
+
+	/**
+	 * Full-color logo for the Plugins and Updates screens.
+	 */
+	private function icons() {
+		$base = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/assets/';
+		return array(
+			'1x'  => $base . 'page-pilot-logo-128.png',
+			'2x'  => $base . 'page-pilot-logo-256.png',
+			'svg' => $base . 'page-pilot-logo.svg',
+		);
+	}
+
 	public function menu() {
-		add_menu_page( 'Page Pilot', 'Page Pilot', 'manage_options', self::SLUG, array( $this, 'screen' ), 'dashicons-upload', 3 );
+		add_menu_page( 'Page Pilot', 'Page Pilot', 'manage_options', self::SLUG, array( $this, 'screen' ), $this->menu_icon(), 3 );
 	}
 
 	private function note( $type, $msg ) {
@@ -587,7 +609,7 @@ class Tech_Importer {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( 'Not allowed.' );
 		}
-		echo '<div class="wrap"><h1>Page Pilot</h1>';
+		echo '<div class="wrap"><h1 style="display:flex;align-items:center;gap:10px"><img src="' . esc_url( plugins_url( 'assets/page-pilot-logo-128.png', __FILE__ ) ) . '" width="40" height="40" alt="" style="border-radius:50%"> Page Pilot</h1>';
 		$this->update_box();
 		echo '<p>Upload the zip from Claude. Everything comes in as a <strong>draft</strong>. Nothing is published.</p>';
 
