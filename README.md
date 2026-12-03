@@ -1,12 +1,12 @@
-# Tech Importer
+# Page Pilot (formerly Tech Importer)
 
-WordPress plugin for capitaloftechs.com. Upload a content zip under Tools > Tech Importer, and it creates draft pages and posts with their Elementor layout, Yoast fields and images.
+WordPress plugin for capitaloftechs.com. Upload a content zip under Page Pilot in the left sidebar, and it creates draft pages and posts with their Elementor layout, Yoast fields and images.
 
 ## Releasing a new version
 1. Bump `Version:` and `VERSION` in `tech-importer/tech-importer.php`.
 2. Build `dist/tech-importer-X.Y.Z.zip`. The folder inside the zip must be `tech-importer/`.
 3. Update `update.json`: set `version` and `package`, and add a changelog entry.
-4. Push to `main`. The Tech Importer screen shows an Update button when a newer version is on GitHub (checked every 6 hours, or 15 minutes after a failed check).
+4. Push to `main`. The Page Pilot screen shows an Update button when a newer version is on GitHub (checked every 6 hours, or 15 minutes after a failed check).
 
 ## Updates to existing pages (1.0.5)
 A zip's manifest.json can include a `changes` list. Each change is reviewed on the Tech Importer screen before anything is saved.
