@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Tech Importer
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.0.17
+ * Version: 1.0.18
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.0.17';
+	const VERSION    = '1.0.18';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
@@ -24,6 +24,8 @@ class Tech_Importer {
 		add_filter( 'plugins_api', array( $this, 'plugin_info' ), 20, 3 );
 		add_action( 'upgrader_process_complete', array( $this, 'clear_update_cache' ) );
 		add_action( 'wp_footer', array( $this, 'sticky_bar' ) );
+		add_action( 'wp_footer', array( $this, 'lead_source_script' ), 99 );
+		add_action( 'elementor_pro/forms/process', array( $this, 'lead_source_fill' ), 20, 2 );
 		add_shortcode( 'tech_price', array( $this, 'price_sc' ) );
 		add_filter( 'elementor/frontend/the_content', array( $this, 'price_fill' ), 20 );
 		add_filter( 'widget_text', array( $this, 'price_fill' ), 20 );
@@ -344,6 +346,57 @@ class Tech_Importer {
 			submit_button( 'Turn selected into price tags', 'secondary', 'tech_price_convert' );
 		}
 		echo '</form>';
+	}
+
+	/* ---------- Lead source URL (1.0.18) ---------- */
+
+	// On any page with a form that has the hidden source_url field, put the
+	// address of the page the visitor came from into that field. Runs in the
+	// browser so it works on cached pages.
+	public function lead_source_script() {
+		if ( is_admin() ) {
+			return;
+		}
+		echo '<script>(function(){var n="form_fields[source_url]";function r(){var u=document.referrer||"";if(!u)return"";try{var a=new URL(u),b=location;if(a.host===b.host&&a.pathname.replace(/\/$/,"")===b.pathname.replace(/\/$/,""))return"";}catch(e){return"";}return u;}function f(){var u=r(),l=document.getElementsByName(n);for(var i=0;i<l.length;i++){l[i].value=u;}}if(document.readyState!=="loading"){f();}else{document.addEventListener("DOMContentLoaded",f);}document.addEventListener("submit",function(e){if(e.target&&e.target.querySelector&&e.target.querySelector("[name=\""+n+"\"]")){f();}},true);})();</script>';
+	}
+
+	// When the form is sent, set source_url to the full link of the page the
+	// visitor came from. Order: the page they were on (from the browser), then
+	// the ?src= value, then an outside site such as Google, then direct visit.
+	public function lead_source_fill( $record, $handler ) {
+		$fields = $record->get( 'fields' );
+		if ( ! isset( $fields['source_url'] ) ) {
+			return;
+		}
+		$record->update_field( 'source_url', 'value', $this->lead_source_url( $this->posted_source_url(), isset( $fields['lead_source'] ) ? $fields['lead_source']['value'] : '' ) );
+	}
+
+	private function posted_source_url() {
+		if ( empty( $_POST['form_fields']['source_url'] ) || ! is_string( $_POST['form_fields']['source_url'] ) ) {
+			return '';
+		}
+		$url = esc_url_raw( trim( wp_unslash( $_POST['form_fields']['source_url'] ) ), array( 'http', 'https' ) );
+		return wp_http_validate_url( $url ) ? $url : '';
+	}
+
+	public function lead_source_url( $ref, $src ) {
+		$home = wp_parse_url( home_url( '/' ), PHP_URL_HOST );
+		if ( $ref && strtolower( (string) wp_parse_url( $ref, PHP_URL_HOST ) ) === strtolower( (string) $home ) ) {
+			return $ref;
+		}
+		$src = sanitize_title( $src );
+		if ( '' !== $src ) {
+			$slug = preg_replace( '/-(help|fit)$/', '', preg_replace( '/^sticky-/', '', $src ) );
+			if ( 'home' === $slug ) {
+				return home_url( '/' );
+			}
+			$item = get_page_by_path( $slug, OBJECT, array( 'post', 'page' ) );
+			return $item ? get_permalink( $item ) : home_url( '/' . $slug . '/' );
+		}
+		if ( $ref ) {
+			return $ref;
+		}
+		return 'Direct visit to the contact page';
 	}
 
 	/* ---------- Sticky phone bar (1.0.9) ---------- */
