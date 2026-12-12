@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Page Pilot
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.1.5
+ * Version: 1.1.6
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.1.5';
+	const VERSION    = '1.1.6';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
@@ -1492,7 +1492,7 @@ class Tech_Importer {
 				$this->note( 'err', 'An update in the zip is missing its page or text, skipped.' );
 				continue;
 			}
-			$type = ( isset( $c['type'] ) && in_array( $c['type'], array( 'replace', 'insert', 'swap' ), true ) ) ? $c['type'] : 'link';
+			$type = ( isset( $c['type'] ) && in_array( $c['type'], array( 'replace', 'insert', 'swap', 'style' ), true ) ) ? $c['type'] : 'link';
 			$row  = array(
 				'id'      => substr( md5( wp_json_encode( $c ) . microtime() . $n ), 0, 10 ),
 				'batch'   => sanitize_text_field( $batch ),
@@ -1516,7 +1516,7 @@ class Tech_Importer {
 				'swap_title'   => isset( $c['swap_title'] ) ? array_map( 'sanitize_text_field', (array) $c['swap_title'] ) : array(),
 				'swap_heading' => isset( $c['swap_heading'] ) ? array_map( 'sanitize_text_field', (array) $c['swap_heading'] ) : array(),
 			);
-			if ( 'insert' === $type || 'swap' === $type ) {
+			if ( 'insert' === $type || 'swap' === $type || 'style' === $type ) {
 				$row['find'] = isset( $c['label'] ) ? sanitize_text_field( $c['label'] ) : 'New section';
 			}
 			if ( 'link' === $type && '' === $row['url'] ) {
@@ -1787,6 +1787,21 @@ class Tech_Importer {
 		return -1;
 	}
 
+	/* 1.1.6: the settings a "style" update sets on its section. */
+	private function style_settings( $c ) {
+		return ( isset( $c['section']['settings'] ) && is_array( $c['section']['settings'] ) ) ? $c['section']['settings'] : array();
+	}
+
+	private function style_is_on( $el, $want ) {
+		$have = isset( $el['settings'] ) ? (array) $el['settings'] : array();
+		foreach ( $want as $k => $v ) {
+			if ( ! array_key_exists( $k, $have ) || wp_json_encode( $have[ $k ] ) !== wp_json_encode( $v ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private function first_link( $el ) {
 		if ( ! empty( $el['settings']['link']['url'] ) ) {
 			return $el['settings']['link']['url'];
@@ -1836,6 +1851,25 @@ class Tech_Importer {
 		$layout = $this->get_layout( $post );
 		$where  = array();
 		$found  = 0;
+		if ( 'style' === $c['type'] ) {
+			/* 1.1.6: change a section's look (settings only). Its text, images and widgets stay as they are. */
+			if ( ! $layout ) {
+				return array( 'status' => 'err', 'post' => $post, 'msg' => 'This page is not built with Elementor, so the section can\'t be restyled.' );
+			}
+			$label = '';
+			$i     = $this->swap_spot( $layout, $c, $label );
+			if ( $i < 0 ) {
+				return array( 'status' => 'err', 'post' => $post, 'msg' => 'Could not find the section to restyle (looked for: ' . esc_html( implode( ', ', array_merge( (array) $c['swap_title'], (array) $c['swap_heading'] ) ) ) . ').' );
+			}
+			$want = $this->style_settings( $c );
+			if ( ! $want ) {
+				return array( 'status' => 'err', 'post' => $post, 'msg' => 'This update has no style settings.' );
+			}
+			if ( $this->style_is_on( $layout[ $i ], $want ) ) {
+				return array( 'status' => 'skip', 'post' => $post, 'msg' => 'This look is already on the page.' );
+			}
+			return array( 'status' => 'ready', 'post' => $post, 'where' => array( 'style', $label, '' ), 'layout' => $layout );
+		}
 		if ( 'swap' === $c['type'] ) {
 			if ( ! $layout ) {
 				return array( 'status' => 'err', 'post' => $post, 'msg' => 'This page is not built with Elementor, so the section can\'t be swapped.' );
@@ -1943,20 +1977,24 @@ class Tech_Importer {
 				$r     = $this->check_change( $c );
 				$ready = 'ready' === $r['status'];
 				$title = ! empty( $r['post'] ) ? $r['post']->post_title : $c['page'];
-				$what  = 'swap' === $c['type']
+				$what  = 'style' === $c['type']
+					? 'Restyle <strong>' . esc_html( $c['find'] ) . '</strong>'
+					: ( 'swap' === $c['type']
 					? 'Swap in the new <strong>' . esc_html( $c['find'] ) . '</strong> section'
 					: ( 'insert' === $c['type']
 					? 'Add the <strong>' . esc_html( $c['find'] ) . '</strong> section'
 					: ( 'link' === $c['type']
 					? 'Link <strong>"' . esc_html( $c['find'] ) . '"</strong> to <code>' . esc_html( $c['url'] ) . '</code>'
 					: ( '' === $c['replace'] && $c['note'] ? 'Remove an old block'
-					: 'Replace <strong>"' . esc_html( wp_strip_all_tags( $c['find'] ) ) . '"</strong> with <strong>"' . esc_html( wp_strip_all_tags( $c['replace'] ) ) . '"</strong>' ) ) );
+					: 'Replace <strong>"' . esc_html( wp_strip_all_tags( $c['find'] ) ) . '"</strong> with <strong>"' . esc_html( wp_strip_all_tags( $c['replace'] ) ) . '"</strong>' ) ) ) );
 				if ( $c['note'] ) {
 					$what .= '<br><small>' . esc_html( $c['note'] ) . '</small>';
 				}
 				echo '<tr><td>' . ( $ready ? '<input type="checkbox" name="tech_change[]" value="' . esc_attr( $c['id'] ) . '" checked>' : '' ) . '</td>';
 				echo '<td>' . esc_html( $title ) . '<br><small>/' . esc_html( trim( $c['page'], '/' ) ) . '/</small></td><td>' . $what . '</td><td>';
-				if ( $ready && 'swap' === $c['type'] ) {
+				if ( $ready && 'style' === $c['type'] ) {
+					echo 'Changes the look of ' . esc_html( $r['where'][1] ) . '. Its text and images stay the same.';
+				} elseif ( $ready && 'swap' === $c['type'] ) {
 					echo 'Replaces ' . esc_html( $r['where'][1] ) . '.';
 				} elseif ( $ready && 'insert' === $c['type'] ) {
 					echo 'Goes in ' . esc_html( $r['where'][1] ) . '.' . ( $c['note'] ? '' : '' );
@@ -2102,6 +2140,20 @@ class Tech_Importer {
 			foreach ( $changes as $c ) {
 				$where = array();
 				$found = 0;
+				if ( 'style' === $c['type'] ) {
+					$label = '';
+					$want  = $this->style_settings( $c );
+					$i     = $layout ? $this->swap_spot( $layout, $c, $label ) : -1;
+					if ( $i < 0 || ! $want ) {
+						$problems[] = 'Could not find the section to restyle for "' . esc_html( $c['find'] ) . '"';
+						continue;
+					}
+					$layout[ $i ]['settings'] = array_merge( isset( $layout[ $i ]['settings'] ) ? (array) $layout[ $i ]['settings'] : array(), $want );
+					$what[]   = 'Restyled ' . esc_html( $label );
+					$expect[] = '';
+					unset( $pending[ $c['id'] ] );
+					continue;
+				}
 				if ( 'swap' === $c['type'] ) {
 					$label = '';
 					$sec   = $c['section'];
