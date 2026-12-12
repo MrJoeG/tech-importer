@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Page Pilot
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.1.4
+ * Version: 1.1.5
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.1.4';
+	const VERSION    = '1.1.5';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
@@ -30,6 +30,10 @@ class Tech_Importer {
 		add_shortcode( 'tech_price', array( $this, 'price_sc' ) );
 		add_filter( 'elementor/frontend/the_content', array( $this, 'price_fill' ), 20 );
 		add_filter( 'widget_text', array( $this, 'price_fill' ), 20 );
+		add_action( 'init', array( $this, 'in_serve_key' ), 0 );
+		add_action( 'transition_post_status', array( $this, 'in_status_change' ), 10, 3 );
+		add_action( 'pre_post_update', array( $this, 'in_before_update' ), 10, 2 );
+		add_action( 'wp_trash_post', array( $this, 'in_before_trash' ) );
 	}
 
 	/* ---------- Comments off (1.0.15) ---------- */
@@ -259,6 +263,11 @@ class Tech_Importer {
 				if ( function_exists( 'rocket_clean_domain' ) ) {
 					rocket_clean_domain();
 				}
+				foreach ( $this->price_posts() as $pid ) {
+					if ( false !== strpos( (string) get_post_meta( $pid, '_elementor_data', true ) . get_post_field( 'post_content', $pid ), 'tech_price' ) ) {
+						$this->in_queue_post( $pid );
+					}
+				}
 				echo '<div class="notice notice-success"><p>Prices saved. Every page that uses a price tag now shows the new price. Elementor and WP Rocket caches cleared. Yoast titles, meta descriptions and images still need to be changed by hand.</p></div>';
 			}
 		}
@@ -398,6 +407,272 @@ class Tech_Importer {
 			return $ref;
 		}
 		return 'Direct visit to the contact page';
+	}
+
+	/* ---------- IndexNow for Bing (1.1.5) ---------- */
+
+	private $in_queue = array();
+
+	private function in_opts() {
+		return wp_parse_args( get_option( 'tech_indexnow', array() ), array(
+			'on'  => 0,
+			'key' => '',
+		) );
+	}
+
+	/* A key file someone already uploaded to the site root (for example by hand for the old Code Snippets ping). */
+	private function in_root_key() {
+		foreach ( (array) glob( ABSPATH . '*.txt' ) as $f ) {
+			$name = basename( $f, '.txt' );
+			if ( preg_match( '/^[a-f0-9]{32}$/', $name ) && trim( (string) @file_get_contents( $f ) ) === $name ) {
+				return $name;
+			}
+		}
+		return '';
+	}
+
+	private function in_key() {
+		$o = $this->in_opts();
+		if ( $o['key'] ) {
+			return $o['key'];
+		}
+		$key = $this->in_root_key();
+		if ( ! $key ) {
+			$key = strtolower( wp_generate_password( 32, false, false ) );
+			$key = preg_replace( '/[^a-z0-9]/', '', $key );
+		}
+		$o['key'] = $key;
+		update_option( 'tech_indexnow', $o, false );
+		return $key;
+	}
+
+	private function in_key_url() {
+		return home_url( '/' . $this->in_key() . '.txt' );
+	}
+
+	/* Serves https://site/KEY.txt when there is no real file there, so no upload is needed. */
+	public function in_serve_key() {
+		$o = $this->in_opts();
+		if ( empty( $o['key'] ) ) {
+			return;
+		}
+		$path = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_parse_url( wp_unslash( $_SERVER['REQUEST_URI'] ), PHP_URL_PATH ) : '';
+		$home = (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH );
+		if ( rtrim( $home, '/' ) . '/' . $o['key'] . '.txt' !== $path ) {
+			return;
+		}
+		status_header( 200 );
+		nocache_headers();
+		header( 'Content-Type: text/plain; charset=utf-8' );
+		header( 'X-Robots-Tag: noindex' );
+		echo $o['key'];
+		exit;
+	}
+
+	/* True when the old Code Snippets "IndexNow ping" snippet is still active, so Page Pilot does not ping the same publish twice. */
+	private function in_snippet_active() {
+		global $wpdb;
+		$table = $wpdb->prefix . 'snippets';
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+			return false;
+		}
+		return (bool) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE active = 1 AND code LIKE '%indexnow%'" );
+	}
+
+	private function in_queue_post( $post_id ) {
+		$o = $this->in_opts();
+		if ( empty( $o['on'] ) ) {
+			return;
+		}
+		$p = get_post( $post_id );
+		if ( ! $p || 'publish' !== $p->post_status || ! in_array( $p->post_type, array( 'page', 'post' ), true ) ) {
+			return;
+		}
+		if ( 'noindex' === get_post_meta( $post_id, '_yoast_wpseo_meta-robots-noindex', true ) || '1' === get_post_meta( $post_id, '_yoast_wpseo_meta-robots-noindex', true ) ) {
+			return;
+		}
+		$this->in_queue_url( get_permalink( $p ) );
+	}
+
+	private function in_queue_url( $url ) {
+		if ( ! $url ) {
+			return;
+		}
+		if ( ! $this->in_queue && ! has_action( 'shutdown', array( $this, 'in_flush' ) ) ) {
+			add_action( 'shutdown', array( $this, 'in_flush' ) );
+		}
+		$this->in_queue[ $url ] = 1;
+	}
+
+	/* Publish, update, unpublish or trash in the WordPress or Elementor editor. */
+	public function in_status_change( $new, $old, $post ) {
+		$o = $this->in_opts();
+		if ( empty( $o['on'] ) || wp_is_post_revision( $post ) || wp_is_post_autosave( $post ) ) {
+			return;
+		}
+		if ( ! in_array( $post->post_type, array( 'page', 'post' ), true ) ) {
+			return;
+		}
+		if ( 'publish' !== $new || $this->in_snippet_active() ) {
+			return;
+		}
+		$this->in_queue_post( $post->ID );
+	}
+
+	/* A live page is about to be unpublished or trashed: grab its address while it still has it, so Bing drops it. */
+	public function in_before_update( $post_id, $data ) {
+		$o = $this->in_opts();
+		if ( empty( $o['on'] ) || ! isset( $data['post_status'] ) || in_array( $data['post_status'], array( 'publish', 'trash' ), true ) ) {
+			return; /* Trash is caught earlier by in_before_trash, before WordPress renames the slug. */
+		}
+		$p = get_post( $post_id );
+		if ( $p && 'publish' === $p->post_status && in_array( $p->post_type, array( 'page', 'post' ), true ) ) {
+			$this->in_queue_url( get_permalink( $p ) );
+		}
+	}
+
+	public function in_before_trash( $post_id ) {
+		$this->in_before_update( $post_id, array( 'post_status' => 'draft' ) );
+	}
+
+	public function in_flush() {
+		$urls = array_keys( $this->in_queue );
+		$this->in_queue = array();
+		$fresh = array();
+		foreach ( $urls as $u ) {
+			$lock = 'tech_in_' . md5( $u );
+			if ( get_transient( $lock ) ) {
+				continue; /* Elementor can save a page twice per click. Once per 5 minutes per URL is plenty. */
+			}
+			set_transient( $lock, 1, 5 * MINUTE_IN_SECONDS );
+			$fresh[] = $u;
+		}
+		if ( ! $fresh ) {
+			return;
+		}
+		if ( function_exists( 'fastcgi_finish_request' ) && ! headers_sent() ) {
+			fastcgi_finish_request();
+		}
+		$this->in_send( $fresh, 'Auto' );
+	}
+
+	private function in_send( $urls, $why ) {
+		$host = wp_parse_url( home_url(), PHP_URL_HOST );
+		$urls = array_values( array_unique( array_filter( $urls, function ( $u ) use ( $host ) {
+			return wp_parse_url( $u, PHP_URL_HOST ) === $host;
+		} ) ) );
+		if ( ! $urls ) {
+			return 0;
+		}
+		$code = 0;
+		foreach ( array_chunk( $urls, 10000 ) as $chunk ) {
+			$res  = wp_remote_post( 'https://api.indexnow.org/indexnow', array(
+				'headers' => array( 'Content-Type' => 'application/json; charset=utf-8' ),
+				'body'    => wp_json_encode( array(
+					'host'        => $host,
+					'key'         => $this->in_key(),
+					'keyLocation' => $this->in_key_url(),
+					'urlList'     => $chunk,
+				) ),
+				'timeout' => 10,
+			) );
+			$code = is_wp_error( $res ) ? $res->get_error_message() : (int) wp_remote_retrieve_response_code( $res );
+			$log  = get_option( 'tech_indexnow_log', array() );
+			array_unshift( $log, array(
+				'time' => current_time( 'mysql' ),
+				'why'  => $why,
+				'n'    => count( $chunk ),
+				'urls' => array_slice( $chunk, 0, 5 ),
+				'code' => $code,
+			) );
+			update_option( 'tech_indexnow_log', array_slice( $log, 0, 30 ), false );
+		}
+		return $code;
+	}
+
+	private function in_code_text( $code ) {
+		$map = array(
+			200 => 'OK, received',
+			202 => 'Received, key check pending',
+			400 => 'Bad request',
+			403 => 'Key not valid (key file not found or does not match)',
+			422 => 'URLs do not belong to this site or key does not match',
+			429 => 'Too many requests, try later',
+		);
+		if ( ! is_int( $code ) ) {
+			return 'Could not reach IndexNow: ' . $code;
+		}
+		return $code . ' ' . ( isset( $map[ $code ] ) ? $map[ $code ] : 'Unexpected answer' );
+	}
+
+	private function in_all_urls() {
+		$urls = array( home_url( '/' ) );
+		$ids  = get_posts( array( 'post_type' => array( 'page', 'post' ), 'post_status' => 'publish', 'numberposts' => -1, 'fields' => 'ids' ) );
+		foreach ( $ids as $id ) {
+			$nx = get_post_meta( $id, '_yoast_wpseo_meta-robots-noindex', true );
+			if ( '1' === $nx || 'noindex' === $nx ) {
+				continue;
+			}
+			$urls[] = get_permalink( $id );
+		}
+		foreach ( get_categories( array( 'hide_empty' => true ) ) as $cat ) {
+			$urls[] = get_category_link( $cat );
+		}
+		return array_values( array_unique( $urls ) );
+	}
+
+	private function indexnow_box() {
+		if ( isset( $_POST['tech_in_save'] ) || isset( $_POST['tech_in_all'] ) || isset( $_POST['tech_in_check'] ) ) {
+			check_admin_referer( 'tech_indexnow' );
+			$o = $this->in_opts();
+			if ( isset( $_POST['tech_in_save'] ) ) {
+				$o['on']  = empty( $_POST['tech_in_on'] ) ? 0 : 1;
+				$o['key'] = $this->in_key();
+				update_option( 'tech_indexnow', $o, false );
+				echo '<div class="notice notice-success"><p>IndexNow ' . ( $o['on'] ? 'is on. Bing hears about every page you publish or update.' : 'is off.' ) . '</p></div>';
+			} elseif ( isset( $_POST['tech_in_all'] ) ) {
+				$all  = $this->in_all_urls();
+				$code = $this->in_send( $all, 'Send all' );
+				echo '<div class="notice notice-' . ( in_array( $code, array( 200, 202 ), true ) ? 'success' : 'error' ) . '"><p>Sent ' . count( $all ) . ' URLs to IndexNow: ' . esc_html( $this->in_code_text( $code ) ) . '.</p></div>';
+			}
+		}
+		$o      = $this->in_opts();
+		$key    = $this->in_key();
+		$kurl   = $this->in_key_url();
+		$file   = file_exists( ABSPATH . $key . '.txt' );
+		$check  = '';
+		if ( isset( $_POST['tech_in_check'] ) ) {
+			$res   = wp_remote_get( $kurl, array( 'timeout' => 10 ) );
+			$ok    = ! is_wp_error( $res ) && 200 === wp_remote_retrieve_response_code( $res ) && trim( wp_remote_retrieve_body( $res ) ) === $key;
+			$check = $ok ? '<span style="color:#1a7f37">Key file loads and matches.</span>' : '<span style="color:#cf222e">Key file did not load: ' . esc_html( is_wp_error( $res ) ? $res->get_error_message() : 'answered ' . wp_remote_retrieve_response_code( $res ) ) . '</span>';
+		}
+		$snip = $this->in_snippet_active();
+		echo '<h2 style="margin-top:30px">IndexNow (Bing)</h2><p>Tells Bing (and Yandex, Seznam, Naver) the moment a page or post is published, updated, unpublished or trashed, including updates Page Pilot applies and price changes. Google does not use IndexNow, so keep requesting indexing in Search Console.</p>';
+		if ( $snip ) {
+			echo '<div style="background:#fff8e5;border-left:4px solid #dba617;padding:8px 12px;max-width:800px">The old <strong>IndexNow ping</strong> snippet in Code Snippets is still active. While it is, Page Pilot leaves editor publishes to it and only sends the updates it applies itself (the snippet misses those). To move fully to Page Pilot, deactivate that snippet.</div>';
+		}
+		echo '<form method="post">';
+		wp_nonce_field( 'tech_indexnow' );
+		echo '<table class="form-table" style="max-width:800px"><tr><th>Send pings</th><td><label><input type="checkbox" name="tech_in_on" value="1"' . checked( ! empty( $o['on'] ), true, false ) . '> On</label></td></tr>';
+		echo '<tr><th>Key file</th><td><a href="' . esc_url( $kurl ) . '" target="_blank">' . esc_html( $kurl ) . '</a><p class="description">' . ( $file ? 'Served from the file in the site root.' : 'Page Pilot serves this address itself, no upload needed.' ) . ' ' . $check . '</p></td></tr></table>';
+		submit_button( 'Save IndexNow', 'secondary', 'tech_in_save', false );
+		echo ' ';
+		submit_button( 'Check key file', 'secondary', 'tech_in_check', false );
+		if ( ! empty( $o['on'] ) ) {
+			echo ' ';
+			submit_button( 'Send all pages and posts now', 'secondary', 'tech_in_all', false, array( 'onclick' => "return confirm('Send every published page, post and category to IndexNow now?');" ) );
+		}
+		echo '</form>';
+		$log = get_option( 'tech_indexnow_log', array() );
+		if ( $log ) {
+			echo '<h3>Last pings</h3><table class="widefat striped" style="max-width:1100px"><thead><tr><th>When</th><th>Why</th><th>URLs</th><th>Answer</th></tr></thead><tbody>';
+			foreach ( array_slice( $log, 0, 10 ) as $row ) {
+				$good = in_array( $row['code'], array( 200, 202 ), true );
+				$list = implode( '<br>', array_map( 'esc_html', $row['urls'] ) ) . ( $row['n'] > count( $row['urls'] ) ? '<br>+ ' . ( $row['n'] - count( $row['urls'] ) ) . ' more' : '' );
+				echo '<tr><td>' . esc_html( $row['time'] ) . '</td><td>' . esc_html( $row['why'] ) . '</td><td>' . $list . '</td><td style="color:' . ( $good ? '#1a7f37' : '#cf222e' ) . '">' . esc_html( $this->in_code_text( $row['code'] ) ) . '</td></tr>';
+			}
+			echo '</tbody></table>';
+		}
 	}
 
 	/* ---------- Sticky phone bar (1.0.9) ---------- */
@@ -703,6 +978,7 @@ class Tech_Importer {
 		$this->list_imports();
 		$this->price_box();
 		$this->comments_box();
+		$this->indexnow_box();
 		$this->sticky_box();
 		echo '</div>';
 	}
@@ -1785,6 +2061,7 @@ class Tech_Importer {
 			clean_post_cache( $post_id );
 		}
 		$this->clear_page_cache( $post_id );
+		$this->in_queue_post( $post_id );
 	}
 
 	private function apply_changes( $picked ) {
