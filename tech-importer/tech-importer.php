@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Page Pilot
  * Description: Upload a content zip from Claude. Creates draft pages and posts with Elementor layout, Yoast fields, images and featured image, and applies reviewed link and text updates to existing pages.
- * Version: 1.1.6
+ * Version: 1.1.7
  * Update URI: https://github.com/MrJoeG/tech-importer
  * Author: Capital of Techs
  */
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tech_Importer {
 
 	const SLUG       = 'tech-importer';
-	const VERSION    = '1.1.6';
+	const VERSION    = '1.1.7';
 	const UPDATE_URL = 'https://raw.githubusercontent.com/MrJoeG/tech-importer/main/update.json';
 	private $log = array();
 
@@ -2118,7 +2118,22 @@ class Tech_Importer {
 			return;
 		}
 		$log = get_option( 'tech_change_log', array() );
+		/* 1.1.7: each page is loaded twice for its live check, so a big batch could run past PHP's time limit and
+		   blank the screen. Ask for more time, save progress after every page, and do at most 8 pages per click. */
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 300 );
+		}
+		$done_pages = 0;
+		$left_pages = count( $by_page );
 		foreach ( $by_page as $post_id => $changes ) {
+			update_option( 'tech_pending_changes', $pending, false );
+			update_option( 'tech_change_log', array_slice( $log, -100, null, true ), false );
+			if ( $done_pages >= 8 ) {
+				$this->note( 'warn', $left_pages . ' more page(s) are still waiting. Click <strong>Apply selected</strong> again to do the next 8.' );
+				break;
+			}
+			$done_pages++;
+			$left_pages--;
 			$post = get_post( $post_id );
 			if ( ! current_user_can( 'edit_post', $post_id ) ) {
 				$this->note( 'err', 'You cannot edit ' . esc_html( $post->post_title ) . '.' );
